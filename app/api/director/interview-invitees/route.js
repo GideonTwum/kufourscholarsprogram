@@ -4,6 +4,7 @@ import { recordDirectorAudit } from "@/lib/audit/director-audit";
 import { INTERVIEW_SLOTS_TABLE } from "@/lib/director-interview-batches";
 import {
   INTERVIEW_INVITEES_TABLE,
+  attachInviteePanelEvaluations,
   fetchInterviewInvitees,
   inviteeDuplicateConflict,
   persistInviteeAssignments,
@@ -32,9 +33,11 @@ export async function GET() {
   if (loaded.error) {
     return NextResponse.json({ error: loaded.error.message || "Failed to load invitees" }, { status: 500 });
   }
+  const withEvals = await attachInviteePanelEvaluations(admin, loaded.invitees || []);
   return NextResponse.json({
-    invitees: loaded.invitees,
+    invitees: withEvals.invitees,
     unavailable: loaded.unavailable === true,
+    invitee_evaluations_ready: withEvals.evaluations_ready !== false,
     notify_applicants: false,
   });
 }

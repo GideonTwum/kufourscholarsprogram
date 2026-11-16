@@ -261,6 +261,30 @@ export default function DirectorSpecialInviteesPanel() {
                       {state.status_label}
                       {row.assigned_batch_label ? ` · ${row.assigned_batch_label}` : ""}
                     </p>
+                    <p className="mt-1 text-xs text-gray-600">
+                      Panel evaluations:{" "}
+                      <span className="font-semibold text-gray-900">
+                        {row.panel_evaluation_count || 0}
+                      </span>
+                      {(row.panel_evaluations || []).length > 0 ? (
+                        <span className="text-gray-500">
+                          {" "}
+                          ·{" "}
+                          {(row.panel_evaluations || [])
+                            .map(
+                              (ev) =>
+                                `${ev.evaluator_name}${
+                                  ev.total_weighted_score != null
+                                    ? ` ${Number(ev.total_weighted_score).toFixed(1)}%`
+                                    : ""
+                                }`
+                            )
+                            .join("; ")}
+                        </span>
+                      ) : (
+                        <span className="text-gray-400"> · none yet</span>
+                      )}
+                    </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {state.selectable || state.can_move ? (

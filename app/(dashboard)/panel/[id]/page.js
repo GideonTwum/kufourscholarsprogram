@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { Suspense, useState, useEffect } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -23,26 +23,10 @@ import {
   getApplicantDisplayEmail,
   getApplicantInitials,
 } from "@/lib/panel-applications";
-
-const INTERVIEW_CRITERIA = [
-  { key: "appearance_personality", label: "Appearance / Personality", weight: 5 },
-  { key: "leadership_qualities", label: "Demonstrated leadership qualities", weight: 30 },
-  { key: "writing_skills", label: "Writing Skills", weight: 10 },
-  { key: "global_orientation", label: "Global orientation", weight: 5 },
-  { key: "inter_personal_skills", label: "Inter-personal skills", weight: 10 },
-  { key: "communication_skills", label: "Communication skills", weight: 10 },
-  { key: "initiative", label: "Initiative", weight: 10 },
-  { key: "integrity", label: "Integrity", weight: 10 },
-  { key: "patriotism", label: "Patriotism", weight: 10 },
-];
-
-const SCORE_OPTIONS = [
-  { value: 1, label: "1 (Low)" },
-  { value: 2, label: "2" },
-  { value: 3, label: "3" },
-  { value: 4, label: "4" },
-  { value: 5, label: "5 (High)" },
-];
+import {
+  INTERVIEW_CRITERIA,
+  SCORE_OPTIONS,
+} from "@/lib/panel-interview-evaluation";
 
 function Section({ title, icon: Icon, children }) {
   return (
@@ -86,8 +70,10 @@ function DocCard({ label, field, application, docUrls, icon: Icon }) {
   );
 }
 
-export default function PanelApplicantDetailPage() {
+function PanelApplicantDetailInner() {
   const { id } = useParams();
+  const searchParams = useSearchParams();
+  const backHref = searchParams.get("from") || "/panel";
   const supabase = createClient();
 
   const [application, setApplication] = useState(null);
@@ -314,8 +300,8 @@ export default function PanelApplicantDetailPage() {
           {loadError ||
             "This application is not in interview stage or you do not have access."}
         </p>
-        <Link href="/panel" className="mt-4 inline-block text-sm text-royal">
-          Back to Interview Applicants
+        <Link href={backHref} className="mt-4 inline-block text-sm text-royal">
+          Back to Interview Candidates
         </Link>
       </div>
     );
@@ -326,8 +312,8 @@ export default function PanelApplicantDetailPage() {
   return (
     <div>
       <div className="mb-8">
-        <Link href="/panel" className="mb-4 inline-flex items-center gap-1 text-sm text-gray-500 hover:text-royal">
-          <ArrowLeft size={14} /> Back to Interview Applicants
+        <Link href={backHref} className="mb-4 inline-flex items-center gap-1 text-sm text-gray-500 hover:text-royal">
+          <ArrowLeft size={14} /> Back to Interview Candidates
         </Link>
         <div className="flex min-w-0 items-center gap-4">
           <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-royal text-lg font-bold text-gold">
@@ -547,5 +533,19 @@ export default function PanelApplicantDetailPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function PanelApplicantDetailPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-[400px] items-center justify-center">
+          <Loader2 size={24} className="animate-spin text-royal" />
+        </div>
+      }
+    >
+      <PanelApplicantDetailInner />
+    </Suspense>
   );
 }

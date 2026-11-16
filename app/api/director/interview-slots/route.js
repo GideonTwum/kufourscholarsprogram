@@ -4,6 +4,7 @@ import { INTERVIEW_ALLOCATION_TABLE } from "@/lib/director-interview-allocation"
 import { summarizeBatchOccupancy } from "@/lib/director-interview-batches";
 import { summarizeInvitationDelivery } from "@/lib/director-interview-capacity";
 import {
+  attachInviteePanelEvaluations,
   fetchInterviewInvitees,
   occupancyIncludingInvitees,
   summarizeInviteeCounts,
@@ -167,7 +168,8 @@ export async function GET() {
   const completedApps = enriched.filter((a) => a.status === "interview");
   const assignmentSummary = summarizeAssignmentCounts(shortlisted);
   const loadedInvitees = await fetchInterviewInvitees(admin, { slotsById });
-  const invitees = loadedInvitees.invitees || [];
+  const withEvals = await attachInviteePanelEvaluations(admin, loadedInvitees.invitees || []);
+  const invitees = withEvals.invitees || [];
   const bookedBySlot = occupancyIncludingInvitees(
     [
       ...(allocs || []),
@@ -213,6 +215,7 @@ export async function GET() {
     invitees,
     invitee_summary: summarizeInviteeCounts(invitees),
     invitees_unavailable: loadedInvitees.unavailable === true,
+    invitee_evaluations_ready: withEvals.evaluations_ready !== false,
     batches: {
       scheduled: scheduledSlots,
       completed: completedSlots,
