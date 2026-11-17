@@ -13,8 +13,9 @@ import {
   Lock,
   Plus,
   Search,
+  Download,
 } from "lucide-react";
-import { fetchJson } from "@/lib/read-response-json";
+import { fetchJson, readResponseJson } from "@/lib/read-response-json";
 import {
   DIRECTOR_REGION_FILTERS,
   STUDY_LOCATION_UNCONFIRMED_LABEL,
@@ -78,6 +79,64 @@ export default function DirectorPublishedInterviews({ mode = "manage", initialFi
     whatsapp_contact: "",
     physical_venue: "",
   });
+  const [exportingKey, setExportingKey] = useState(null);
+  const [exportError, setExportError] = useState(null);
+
+  async function downloadBatchExport({
+    scope,
+    batchId = null,
+    includeDraft = false,
+    draftOnly = false,
+  }) {
+    const key =
+      scope === "single" ? `single:${batchId}` : draftOnly ? "all:draft" : "all";
+    setExportingKey(key);
+    setExportError(null);
+    setError(null);
+    try {
+      const res = await fetch("/api/director/interview-batches/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scope,
+          batch_id: batchId,
+          include_draft: includeDraft === true || draftOnly === true,
+          draft_only: draftOnly === true,
+        }),
+      });
+      if (!res.ok) {
+        const parsed = await readResponseJson(res);
+        const message =
+          parsed.data?.error || "Could not download interview batch export.";
+        setExportError(message);
+        setError(message);
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename="([^"]+)"/i);
+      const filename = match?.[1] || "KSP_Interview_Batches.xlsx";
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setSuccess(
+        scope === "single"
+          ? "Batch Excel file downloaded."
+          : "All interview batches Excel file downloaded."
+      );
+    } catch {
+      const message = "Network error while preparing the Excel export.";
+      setExportError(message);
+      setError(message);
+    } finally {
+      setExportingKey(null);
+    }
+  }
 
   async function loadData() {
     setError(null);
@@ -568,13 +627,31 @@ export default function DirectorPublishedInterviews({ mode = "manage", initialFi
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-bold text-gray-900">Draft batches</h2>
-            <button
-              type="button"
-              onClick={() => setShowCreate((open) => !open)}
-              className="inline-flex items-center gap-2 rounded-lg bg-royal px-4 py-2 text-sm font-semibold text-white"
-            >
-              <Plus size={16} /> Create Batch
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={Boolean(exportingKey) || draftSlots.length === 0}
+                onClick={() =>
+                  downloadBatchExport({ scope: "all", includeDraft: true, draftOnly: true })
+                }
+                className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-50"
+                title="Exports draft batch assignments only. Cancelled batches stay excluded."
+              >
+                {exportingKey === "all:draft" ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <Download size={16} />
+                )}
+                Download Draft Batches
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCreate((open) => !open)}
+                className="inline-flex items-center gap-2 rounded-lg bg-royal px-4 py-2 text-sm font-semibold text-white"
+              >
+                <Plus size={16} /> Create Batch
+              </button>
+            </div>
           </div>
 
           {showCreate ? (
@@ -908,11 +985,42 @@ export default function DirectorPublishedInterviews({ mode = "manage", initialFi
             onDelete={deleteBatch}
             onRemove={removeApplicant}
             invitees={invitees}
+            exportingKey={exportingKey}
+            onExportBatch={(slot) =>
+              downloadBatchExport({ scope: "single", batchId: slot.id, includeDraft: true })
+            }
             empty="No draft batches yet. Create a batch, then assign applicants and university invitees."
           />
         </>
       ) : (
         <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-gray-900">Interview batch exports</h2>
+              <p className="mt-1 text-xs text-gray-500">
+                Default export includes published and completed batches only (not cancelled, not
+                draft). Invitation delivery status is separate from confirmation/response status.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={Boolean(exportingKey)}
+              onClick={() => downloadBatchExport({ scope: "all", includeDraft: false })}
+              className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-50"
+            >
+              {exportingKey === "all" ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <Download size={16} />
+              )}
+              Download All Batches
+            </button>
+          </div>
+          {exportError ? (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+              {exportError}
+            </div>
+          ) : null}
           <BatchList
             title="Published invitations"
             slots={publishedSlots}
@@ -922,6 +1030,10 @@ export default function DirectorPublishedInterviews({ mode = "manage", initialFi
             onPublish={publishBatch}
             onComplete={completeBatch}
             onCancel={cancelBatch}
+            exportingKey={exportingKey}
+            onExportBatch={(slot) =>
+              downloadBatchExport({ scope: "single", batchId: slot.id, includeDraft: false })
+            }
             empty="No published interview batches."
           />
           <BatchList
@@ -930,6 +1042,10 @@ export default function DirectorPublishedInterviews({ mode = "manage", initialFi
             applications={applications}
             invitees={invitees}
             saving={saving}
+            exportingKey={exportingKey}
+            onExportBatch={(slot) =>
+              downloadBatchExport({ scope: "single", batchId: slot.id, includeDraft: false })
+            }
             empty="No completed interview batches yet."
           />
         </>
@@ -1034,6 +1150,8 @@ function BatchList({
   onCancel,
   onDelete,
   onRemove,
+  onExportBatch,
+  exportingKey,
   empty,
 }) {
   return (
@@ -1097,6 +1215,23 @@ function BatchList({
                       {slot.applicant_booked ?? assignedApps.length} applicants ·{" "}
                       {slot.invitee_booked ?? assignedInvitees.length} invitees
                     </span>
+                    {onExportBatch ? (
+                      <button
+                        type="button"
+                        disabled={Boolean(exportingKey) || saving}
+                        onClick={() => onExportBatch(slot)}
+                        title={draft ? "Download this draft batch" : "Download this batch"}
+                        aria-label={draft ? "Download this draft batch" : "Download this batch"}
+                        className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                      >
+                        {exportingKey === `single:${slot.id}` ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <Download size={14} />
+                        )}
+                        {draft ? "Download draft" : "Download"}
+                      </button>
+                    ) : null}
                   </div>
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2">
