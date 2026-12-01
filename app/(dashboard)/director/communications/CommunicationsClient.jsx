@@ -25,6 +25,7 @@ import {
   getCommunicationTemplate,
   buildPersonalizedEmail,
 } from "@/lib/director-communications";
+import DirectorCommunicationCustomRecipients from "@/components/director/DirectorCommunicationCustomRecipients";
 import {
   DIRECTOR_COMM_ATTACHMENT_MAX_BYTES,
   DIRECTOR_COMM_ATTACHMENT_MAX_COUNT,
@@ -94,6 +95,8 @@ export default function CommunicationsClient() {
   const [resumingId, setResumingId] = useState("");
   const [attachments, setAttachments] = useState([]);
   const [attachmentError, setAttachmentError] = useState("");
+  const [selectionKeys, setSelectionKeys] = useState([]);
+  const [selectionFingerprint, setSelectionFingerprint] = useState("");
 
   useEffect(() => {
     if (applicantId) {
@@ -293,8 +296,14 @@ export default function CommunicationsClient() {
     setSuccess("");
     setLastSendOutcome(null);
     setPreview(null);
+    setSelectionFingerprint("");
     if (audience === "individual" && !applicationId) {
       setError("Select an applicant before previewing.");
+      setPreviewLoading(false);
+      return;
+    }
+    if (audience === "custom_selection" && selectionKeys.length === 0) {
+      setError("Select at least one recipient before previewing.");
       setPreviewLoading(false);
       return;
     }
@@ -305,6 +314,7 @@ export default function CommunicationsClient() {
         body: JSON.stringify({
           audience,
           application_id: audience === "individual" ? applicationId : undefined,
+          selection_keys: audience === "custom_selection" ? selectionKeys : undefined,
           subject,
           body,
         }),
@@ -314,6 +324,10 @@ export default function CommunicationsClient() {
         setError(data.error || "Preview failed.");
       } else {
         setPreview(data);
+        if (audience === "custom_selection") {
+          if (Array.isArray(data.selection_keys)) setSelectionKeys(data.selection_keys);
+          setSelectionFingerprint(data.selection_fingerprint || "");
+        }
       }
     } catch {
       setError("Preview failed.");
@@ -330,6 +344,7 @@ export default function CommunicationsClient() {
 
   const isIndividualConfirm =
     audience === "individual" && (preview?.recipient_count === 1 || Boolean(selectedApplicant));
+  const isCustomSelectionConfirm = audience === "custom_selection";
 
   const attachmentTotalBytes = useMemo(
     () => attachments.reduce((sum, row) => sum + (row.file?.size || 0), 0),
@@ -399,6 +414,10 @@ export default function CommunicationsClient() {
         if (audience === "individual" && applicationId) {
           formData.set("application_id", applicationId);
         }
+        if (audience === "custom_selection") {
+          formData.set("selection_keys", JSON.stringify(selectionKeys));
+          formData.set("selection_fingerprint", selectionFingerprint || "");
+        }
         formData.set("subject", subject);
         formData.set("body", body);
         formData.set("confirm", "true");
@@ -417,6 +436,9 @@ export default function CommunicationsClient() {
           body: JSON.stringify({
             audience,
             application_id: audience === "individual" ? applicationId : undefined,
+            selection_keys: audience === "custom_selection" ? selectionKeys : undefined,
+            selection_fingerprint:
+              audience === "custom_selection" ? selectionFingerprint || undefined : undefined,
             subject,
             body,
             confirm: true,
@@ -493,6 +515,14 @@ export default function CommunicationsClient() {
     setError("");
     if (audience === "individual" && !applicationId) {
       setError("Select an applicant before sending.");
+      return;
+    }
+    if (audience === "custom_selection" && selectionKeys.length === 0) {
+      setError("Select at least one recipient before sending.");
+      return;
+    }
+    if (audience === "custom_selection" && !selectionFingerprint) {
+      setError("Preview recipients again before sending so the exact selection can be confirmed.");
       return;
     }
     if (!preview || preview.recipient_count < 1) {
@@ -736,11 +766,15 @@ export default function CommunicationsClient() {
                     const next = e.target.value;
                     setAudience(next);
                     setPreview(null);
+                    setSelectionFingerprint("");
                     if (next !== "individual") {
                       setSelectedApplicant(null);
                       setApplicationId("");
                       setApplicantQuery("");
                       setApplicantResults([]);
+                    }
+                    if (next !== "custom_selection") {
+                      setSelectionKeys([]);
                     }
                   }}
                   className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
@@ -776,6 +810,20 @@ export default function CommunicationsClient() {
                 </select>
               </div>
             </div>
+
+            {audience === "custom_selection" ? (
+              <DirectorCommunicationCustomRecipients
+                selectionKeys={selectionKeys}
+                setSelectionKeys={(next) => {
+                  setSelectionKeys((prev) =>
+                    typeof next === "function" ? next(prev) : next
+                  );
+                  setPreview(null);
+                  setSelectionFingerprint("");
+                }}
+                disabled={sending}
+              />
+            ) : null}
 
             {audience === "individual" ? (
               <div className="mt-4">
@@ -1169,12 +1217,15 @@ export default function CommunicationsClient() {
                 </h3>
                 <p className="mt-2 text-sm text-gray-600">
                   Each recipient will receive a separate, private email.
+                  {isCustomSelectionConfirm
+                    ? " Only the exact previewed selection will be emailed."
+                    : ""}
                 </p>
                 <dl className="mt-4 space-y-3 text-sm text-gray-700">
                   <div>
                     <dt className="text-gray-500">Recipients</dt>
                     <dd className="font-medium">
-                      {preview?.recipient_count ?? 0} recipient
+                      {preview?.recipient_count ?? 0} unique recipient
                       {(preview?.recipient_count ?? 0) === 1 ? "" : "s"}
                     </dd>
                   </div>
@@ -1191,6 +1242,36 @@ export default function CommunicationsClient() {
                     </dd>
                   </div>
                 </dl>
+                {isCustomSelectionConfirm && (preview?.preview || []).length > 0 ? (
+                  <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto rounded-lg bg-gray-50 p-3 text-xs text-gray-700">
+                    {(preview.preview || []).map((row) => (
+                      <li
+                        key={
+                          row.selection_key ||
+                          `${row.source_kind || "recipient"}:${row.invitee_id || row.email || row.full_name}`
+                        }
+                      >
+                        <span className="font-medium">{row.full_name}</span>
+                        {" · "}
+                        {row.university || "—"}
+                        {" · "}
+                        {row.email || "no email"}
+                        {" · "}
+                        {row.candidate_type_label || row.source_label || "Recipient"}
+                      </li>
+                    ))}
+                    {preview.has_more ? (
+                      <li className="text-gray-500">…and more in the full send set</li>
+                    ) : null}
+                  </ul>
+                ) : null}
+                {isCustomSelectionConfirm && (preview?.excluded_count || 0) > 0 ? (
+                  <p className="mt-2 text-xs text-amber-800">
+                    {preview.excluded_count} selected contact
+                    {preview.excluded_count === 1 ? "" : "s"} excluded (missing/invalid or duplicate
+                    email).
+                  </p>
+                ) : null}
                 {attachments.length > 0 && (preview?.recipient_count || 0) > 25 ? (
                   <p className="mt-3 text-xs text-amber-800">
                     Attachments are included on each private email via secure temporary links. Large

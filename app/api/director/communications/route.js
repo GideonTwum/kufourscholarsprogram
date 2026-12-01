@@ -26,6 +26,8 @@ async function parseCommunicationRequest(request) {
       subject: formData.get("subject"),
       body: formData.get("body"),
       idempotency_key: formData.get("idempotency_key"),
+      selection_keys: formData.get("selection_keys"),
+      selection_fingerprint: formData.get("selection_fingerprint"),
       emails: formData.get("emails"),
       recipients: formData.get("recipients"),
       to: formData.get("to"),
@@ -130,6 +132,21 @@ export async function POST(request) {
     );
   }
 
+  const {
+    CUSTOM_SELECTION_AUDIENCE,
+    parseSelectionKeysFromBody,
+    assertSelectionFingerprintMatch,
+  } = await import("@/lib/director-communication-custom-selection");
+
+  const selectionKeys =
+    audience === CUSTOM_SELECTION_AUDIENCE ? parseSelectionKeysFromBody(body) : [];
+  if (audience === CUSTOM_SELECTION_AUDIENCE && selectionKeys.length === 0) {
+    return NextResponse.json(
+      { error: "Select at least one recipient for custom selection." },
+      { status: 400 }
+    );
+  }
+
   const contentErrors = validateCommunicationContent({
     subject: body.subject,
     body: body.body,
@@ -183,9 +200,29 @@ export async function POST(request) {
     }
   }
 
-  const resolved = await resolveCommunicationAudience(admin, audience, applicationId);
+  const resolved = await resolveCommunicationAudience(admin, audience, applicationId, {
+    selection_keys: selectionKeys,
+  });
   if (!resolved.ok) {
-    return NextResponse.json({ error: resolved.error || "Could not resolve audience." }, { status: 400 });
+    return NextResponse.json(
+      { error: resolved.error || "Could not resolve audience.", code: resolved.code || null },
+      { status: resolved.code === "SELECTION_STALE" ? 409 : 400 }
+    );
+  }
+
+  if (audience === CUSTOM_SELECTION_AUDIENCE) {
+    // Re-resolved snapshot must match preview fingerprint exactly (keys, emails,
+    // eligibility, dedupe, personalization). Fail before any persistence or send.
+    const finger = assertSelectionFingerprintMatch(resolved, body.selection_fingerprint);
+    if (!finger.ok) {
+      return NextResponse.json(
+        {
+          error: finger.error,
+          code: finger.code || "SELECTION_STALE",
+        },
+        { status: 409 }
+      );
+    }
   }
   if (resolved.sendable.length === 0) {
     return NextResponse.json(
@@ -263,6 +300,7 @@ export async function POST(request) {
   const recipientRows = resolved.sendable.map((r) => ({
     communication_id: created.id,
     application_id: r.application_id || null,
+    invitee_id: r.invitee_id || null,
     user_id: r.user_id || null,
     email: r.email,
     full_name_snapshot: r.full_name,
@@ -273,7 +311,11 @@ export async function POST(request) {
 
   for (let i = 0; i < recipientRows.length; i += 200) {
     const slice = recipientRows.slice(i, i + 200);
-    const { error: recErr } = await admin.from("director_communication_recipients").insert(slice);
+    let { error: recErr } = await admin.from("director_communication_recipients").insert(slice);
+    if (recErr && /invitee_id|42703|PGRST204|column .* does not exist/i.test(recErr.message || "")) {
+      const legacy = slice.map(({ invitee_id: _ignored, ...row }) => row);
+      ({ error: recErr } = await admin.from("director_communication_recipients").insert(legacy));
+    }
     if (recErr) {
       await admin
         .from("director_communications")

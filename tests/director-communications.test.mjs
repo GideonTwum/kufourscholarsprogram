@@ -37,6 +37,7 @@ test("audiences are allowlisted and labeled", () => {
     "accepted",
     "rejected",
     "individual",
+    "custom_selection",
   ]) {
     assert.equal(isValidCommunicationAudience(key), true);
     assert.ok(COMMUNICATION_AUDIENCE_LABELS[key]);
@@ -46,6 +47,8 @@ test("audiences are allowlisted and labeled", () => {
   assert.ok(COMMUNICATION_AUDIENCES.includes("assessed"));
   assert.ok(COMMUNICATION_AUDIENCES.includes("university_special_invitees"));
   assert.ok(COMMUNICATION_AUDIENCES.includes("all_interview_participants"));
+  assert.ok(COMMUNICATION_AUDIENCES.includes("custom_selection"));
+  assert.equal(COMMUNICATION_AUDIENCE_LABELS.custom_selection, "Select Multiple Applicants");
 });
 
 test("filterClassifiedByAudience uses workflow classifier + pending/status semantics", () => {
