@@ -6,6 +6,7 @@ import { rejectionEmailHtml, acceptanceEmailHtml, interviewInviteHtml } from "@/
 import { sendKspEmail } from "@/lib/email/send";
 import { validateStatusUpdateInput, assertStatusTransition } from "@/lib/application-status-transition.mjs";
 import { recordDirectorAudit } from "@/lib/audit/director-audit";
+import { mapAcceptanceError } from "@/lib/application-acceptance";
 
 function esc(str) {
   return String(str || "")
@@ -13,6 +14,16 @@ function esc(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+/** Email is best-effort: it must never turn a committed status change into an error. */
+async function sendEmailSafely(message) {
+  try {
+    return await sendKspEmail(message);
+  } catch (e) {
+    console.error(`[update-status] email failed (${message.event}):`, e?.message ?? e);
+    return { ok: false };
+  }
 }
 
 export async function POST(request, { params }) {
@@ -35,10 +46,17 @@ export async function POST(request, { params }) {
   }
 
   let db;
+  let hasAdminClient = true;
   try {
     db = createAdminClient();
   } catch {
+    hasAdminClient = false;
     db = await createClient();
+  }
+
+  if (status === "accepted" && !hasAdminClient) {
+    console.error("[update-status] acceptance requires SUPABASE_SERVICE_ROLE_KEY");
+    return NextResponse.json({ error: "Server misconfiguration" }, { status: 500 });
   }
 
   const { data: currentApp, error: currentErr } = await db
@@ -115,21 +133,44 @@ export async function POST(request, { params }) {
     updatePayload.interview_instructions = instr || null;
   }
 
-  let appError;
   if (status === "accepted") {
-    const { error } = await gate.supabase.rpc("accept_application", {
-      application_id: id,
-      cohort_class_name: class_name.trim(),
-      notes: director_notes ?? null,
+    // service_role only: profiles.role/class_name are locked to every other JWT.
+    const { error } = await db.rpc("director_accept_application", {
+      p_actor_id: gate.profile.id,
+      p_application_id: id,
+      p_class_name: class_name.trim(),
+      p_notes: director_notes ?? null,
     });
-    appError = error;
+    if (error) {
+      console.error("[update-status] acceptance failed:", id, error.code, error.message);
+      const mapped = mapAcceptanceError(error);
+      return NextResponse.json(
+        { error: mapped.error, code: mapped.code },
+        { status: mapped.httpStatus }
+      );
+    }
   } else {
-    const { error } = await db.from("applications").update(updatePayload).eq("id", id);
-    appError = error;
-  }
-
-  if (appError) {
-    return NextResponse.json({ error: "Failed to update application status" }, { status: 500 });
+    // Only update if the status is still the one validated above, so a stale
+    // request cannot overwrite a concurrent acceptance.
+    const { data: updatedRows, error } = await db
+      .from("applications")
+      .update(updatePayload)
+      .eq("id", id)
+      .eq("status", oldStatus)
+      .select("id");
+    if (error) {
+      console.error("[update-status] update failed:", id, error.code, error.message);
+      return NextResponse.json({ error: "Failed to update application status" }, { status: 500 });
+    }
+    if (!updatedRows?.length) {
+      return NextResponse.json(
+        {
+          error: "This application was changed by another request. Refresh the page and try again.",
+          code: "STATUS_CONFLICT",
+        },
+        { status: 409 }
+      );
+    }
   }
 
   const audit = await recordDirectorAudit({
@@ -169,12 +210,17 @@ export async function POST(request, { params }) {
 
   async function notifyPlatform(title, message, type = "info") {
     if (!applicantUserId) return;
-    await gate.supabase.from("notifications").insert({
-      user_id: applicantUserId,
-      title,
-      message,
-      type,
-    });
+    try {
+      const { error } = await gate.supabase.from("notifications").insert({
+        user_id: applicantUserId,
+        title,
+        message,
+        type,
+      });
+      if (error) console.error("[update-status] notification failed:", id, error.message);
+    } catch (e) {
+      console.error("[update-status] notification failed:", id, e?.message ?? e);
+    }
   }
 
   const emailResults = [];
@@ -187,7 +233,7 @@ export async function POST(request, { params }) {
     );
     if (applicantEmail) {
       emailResults.push(
-        await sendKspEmail({
+        await sendEmailSafely({
           event: "stage_1_approved",
           to: applicantEmail,
           subject: "Kufuor Scholars — Stage 1 approved",
@@ -208,7 +254,7 @@ export async function POST(request, { params }) {
     );
     if (applicantEmail) {
       emailResults.push(
-        await sendKspEmail({
+        await sendEmailSafely({
           event: "stage_2_approved",
           to: applicantEmail,
           subject: "Kufuor Scholars — Stage 2 approved",
@@ -237,7 +283,7 @@ export async function POST(request, { params }) {
     );
     if (applicantEmail) {
       emailResults.push(
-        await sendKspEmail({
+        await sendEmailSafely({
           event: "called_for_interview",
           to: applicantEmail,
           subject: "Kufuor Scholars — Interview invitation",
@@ -265,7 +311,7 @@ export async function POST(request, { params }) {
   if (status === "rejected" && applicantEmail) {
     await notifyPlatform("Application update", "Your application status has been updated.", "warning");
     emailResults.push(
-      await sendKspEmail({
+      await sendEmailSafely({
         event: "rejected",
         to: applicantEmail,
         subject: "Kufuor Scholars Program — application update",
@@ -284,7 +330,7 @@ export async function POST(request, { params }) {
       "success"
     );
     emailResults.push(
-      await sendKspEmail({
+      await sendEmailSafely({
         event: "accepted",
         to: applicantEmail,
         subject: "Congratulations — Kufuor Scholars Program",

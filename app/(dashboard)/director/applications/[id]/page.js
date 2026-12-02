@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { getLeadershipEvidencePaths, getRecommendationLetterPaths, getWassceResultsPaths, shouldShowWassceHistoricalNote, WASSCE_HISTORICAL_MESSAGE } from "@/lib/application-validation";
 import { formatGenderLabel } from "@/lib/applicant-demographics";
+import { DEFAULT_APPLICATION_CLASS_NAME, resolveApplicationClassName } from "@/lib/application-class";
 import { getDirectorStageActions } from "@/lib/director-stage-actions";
 import { evaluatorDisplayName } from "@/lib/staff-lifecycle";
 import DirectorStageActionBar from "../../components/DirectorStageActionBar";
@@ -91,14 +92,6 @@ const SCORE_OPTIONS = [
   { value: 5, label: "5 (High)" },
 ];
 
-const cohortOptions = [
-  "Class of 2026",
-  "Class of 2027",
-  "Class of 2028",
-  "Class of 2029",
-  "Class of 2030",
-];
-
 function Section({ title, icon: Icon, children }) {
   return (
     <div className="min-w-0 rounded-xl border border-gray-100 bg-white p-6 shadow-sm">
@@ -160,7 +153,7 @@ export default function ApplicationReviewPage() {
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [notes, setNotes] = useState("");
-  const [selectedClass, setSelectedClass] = useState("Class of 2029");
+  const [selectedClass, setSelectedClass] = useState(DEFAULT_APPLICATION_CLASS_NAME);
   const [showAcceptModal, setShowAcceptModal] = useState(false);
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [showViewInterviewModal, setShowViewInterviewModal] = useState(false);
@@ -209,6 +202,8 @@ export default function ApplicationReviewPage() {
         setApplication(app);
         setProfile(app.profiles);
         setNotes(app.director_notes || "");
+        // Scholars join the class they applied to.
+        setSelectedClass(resolveApplicationClassName(app, DEFAULT_APPLICATION_CLASS_NAME));
       }
 
       const {
@@ -274,13 +269,24 @@ export default function ApplicationReviewPage() {
           : null);
     }
 
-    const res = await fetch(`/api/applications/${id}/update-status`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    let res;
+    try {
+      res = await fetch(`/api/applications/${id}/update-status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      setActionMessage(
+        "Update failed: the server could not be reached. Refresh the page to check the status before trying again."
+      );
+      setShowAcceptModal(false);
+      setUpdating(false);
+      return;
+    }
 
     if (res.ok) {
+      const result = await res.json().catch(() => ({}));
       setApplication((prev) => ({
         ...prev,
         status: newStatus,
@@ -309,6 +315,18 @@ export default function ApplicationReviewPage() {
         setActionMessage("Applicant removed from the interview queue.");
       } else if (newStatus === "interview") {
         setActionMessage("Interview marked complete. Final programme review is now available.");
+      } else if (newStatus === "accepted") {
+        setActionMessage(
+          [
+            `Applicant accepted into ${selectedClass}.`,
+            result.email_sent === false
+              ? "The acceptance email was not sent — please contact the applicant directly."
+              : "",
+            result.audit_logged === false ? "The audit log entry was not recorded." : "",
+          ]
+            .filter(Boolean)
+            .join(" ")
+        );
       } else {
         setActionMessage("");
       }
@@ -318,10 +336,13 @@ export default function ApplicationReviewPage() {
     } else {
       try {
         const err = await res.json();
-        setActionMessage(err.error || "Status update failed.");
+        // The "failed" prefix also selects the red message style.
+        setActionMessage(err.error ? `Update failed: ${err.error}` : "Status update failed.");
       } catch {
         setActionMessage("Status update failed.");
       }
+      // Close the modal so the message behind it is visible.
+      setShowAcceptModal(false);
     }
     setUpdating(false);
   }
@@ -1301,8 +1322,12 @@ export default function ApplicationReviewPage() {
           <div className="mx-4 w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
             <h3 className="text-lg font-bold text-gray-900">Accept into Programme</h3>
             <p className="mt-1 text-sm text-gray-500">
-              Final scholarship acceptance. Select the class for this scholar. They will become a
+              Final scholarship acceptance. Confirm the class for this scholar. They will become a
               Scholar upon acceptance.
+            </p>
+            <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+              Confirming immediately sends a real acceptance email to{" "}
+              <strong>{profile?.email || "the applicant"}</strong>. This cannot be undone here.
             </p>
             <div className="mt-4">
               <label className="mb-1.5 block text-sm font-medium text-gray-700">Assign to Class</label>
@@ -1312,9 +1337,7 @@ export default function ApplicationReviewPage() {
                   onChange={(e) => setSelectedClass(e.target.value)}
                   className="w-full appearance-none rounded-lg border border-gray-200 px-4 py-2.5 pr-10 text-sm text-gray-900 outline-none focus:border-gold focus:ring-2 focus:ring-gold/20"
                 >
-                  {cohortOptions.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
+                  <option value={selectedClass}>{selectedClass}</option>
                 </select>
                 <ChevronDown size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-gray-400" />
               </div>
